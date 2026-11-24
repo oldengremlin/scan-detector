@@ -788,6 +788,52 @@ sudo nft-scan-detector   # або systemctl restart scan-detector.service
 `--list`, `--delete` враховують їх нарівні з `scanDetector`/`srvProtector`,
 без окремих прапорців.
 
+#### Приклад: пошта (SMTP/POP3/IMAP) — дві таблиці, не одна на протокол чи TLS/plain
+
+Межа між таблицями тут — не "TLS чи ні" (детектор працює на рівні TCP-
+з'єднань, шифрування йому не видно), а хто з ким з'єднується й з якою
+очікуваною поведінкою:
+
+- **`srvProtectMailRelay`** (`tcp/25`) — сюди повинен конектитись
+  довільний сторонній MTA з усього світу, щоб доставити лист; жорсткий
+  ліміт тут вдарить по легітимній доставці. Ліміти — м'які, як у
+  `srvProtector` (web).
+- **`srvProtectMailAuth`** (`tcp/110, 143, 465, 587, 993, 995`) — POP3/
+  IMAP (прийом) і SMTP submission/SMTPS (відправка) РАЗОМ, бо всі шість —
+  авторизований доступ САМЕ твоїх користувачів, незалежно "прийом" це чи
+  "відправка", і всі шість — типові цілі credential stuffing. Ліміти —
+  жорсткі, як для SSH (`TESTS.md`, розділ про `tcp/22`); усі шість портів
+  зведені в ОДНУ протокол-групу (`tcp dport { 110, 143, 465, 587, 993,
+  995 }`) з ОДНИМ спільним `meter`-бюджетом — підозріла активність на
+  одному з портів (напр. IMAP) враховується в той самий бюджет, що й на
+  іншому (напр. POP3), так само, як усі спроби по SSH рахуються разом.
+
+```sh
+sudo mkdir /etc/nft-scandetect/srvProtectMailRelay
+echo tcp/25 | sudo tee /etc/nft-scandetect/srvProtectMailRelay/srv_ports
+printf 'rate:20/minute\nburst:5\nover:20\nblock:1m\n' |
+    sudo tee /etc/nft-scandetect/srvProtectMailRelay/srv_timeouts
+
+sudo mkdir /etc/nft-scandetect/srvProtectMailAuth
+printf 'tcp/110\ntcp/143\ntcp/465\ntcp/587\ntcp/993\ntcp/995\n' |
+    sudo tee /etc/nft-scandetect/srvProtectMailAuth/srv_ports
+printf 'rate:4/minute\nburst:5\nover:3\nblock:15m\n' |
+    sudo tee /etc/nft-scandetect/srvProtectMailAuth/srv_timeouts
+
+sudo nft-scan-detector   # або systemctl restart scan-detector.service
+```
+
+Перевірено наживо (`nft -c -f` + `scan-detect-tool --show`): генерується
+рівно `tcp dport 25 ...` в одній таблиці і злитий `tcp dport { 110, 143,
+465, 587, 993, 995 } ...` в іншій, кожна зі своїм незалежним `srv_block`/
+`meter`.
+
+Якщо `tcp/110`/`tcp/143` (plaintext POP3/IMAP) тримаєш лише для
+legacy-клієнтів — варто окремо зважити (на самому мейл-сервері, не тут),
+чи не вимкнути їх узагалі на користь виключно `995`/`993`; це вже не
+питання firewall, а та сама логіка, що й рекомендація проти `rp_filter`
+вище — межа можливостей цього детектора, а не його баг.
+
 ## Драбина ескалації та захищені сервіс-порти
 
 Так само, як `priority`, ще три параметри винесені в override-файли (замість
