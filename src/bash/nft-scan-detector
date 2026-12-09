@@ -1088,6 +1088,25 @@ gen_static_guard_rules() {
     # лише з її "звичайного" входу.
     local table="$1" chain="$2" ifm="${3:-}"
     echo "add rule ${table} ${chain} ${ifm}ip saddr @permanentBlock counter drop"
+    # ct state established,related -- ОДИН раз тут (не повторюється в
+    # gen_static_guard6_rules нижче: `ct state` не має родини, стосується
+    # v4- і v6-трафіку в тому самому chain однаково, дублювання означало б
+    # той самий матч двічі). Місце — одразу ПІСЛЯ permanentBlock (той
+    # лишається абсолютним навіть для вже встановленого з'єднання -- свідоме
+    # рішення адміна "ніколи", включно з "зараз"), але ПЕРЕД усім іншим:
+    # trusted/ignore тепер безумовні й так, а далі в cascade_dispatch є
+    # ОДНЕ правило без жодної умови на ct state -- `ip saddr @scan update
+    # @scan ... drop` ("another-drop", на відміну від сусіднього `ct state
+    # new` варіанту) -- воно дропає геть БУДЬ-ЯКИЙ пакет від джерела, що
+    # вже в @scan, включно з пакетами вже встановленого з'єднання, яке
+    # існувало ще до того, як джерело туди потрапило. Перевірено наживо:
+    # реальне TCP-з'єднання, яке встановили ДО додавання адреси в @scan,
+    # після цього додавання рвалось на найближчому ж пакеті (лічильник
+    # another-drop зростав) -- рівно та ситуація, яку й описано вище:
+    # mail-релей може зловити блок посеред доставки листа. srv_block у
+    # gen_srv_rules цього нюансу не має -- там усі правила вже й так на
+    # `ct state new`, встановлене з'єднання туди просто не потрапляє.
+    echo "add rule ${table} ${chain} ${ifm}ct state established,related counter return"
     echo "add rule ${table} ${chain} ${ifm}ip saddr @trusted counter return"
     echo "add rule ${table} ${chain} ${ifm}ip saddr @ignore counter return"
 }
@@ -1095,6 +1114,8 @@ gen_static_guard_rules() {
 gen_static_guard6_rules() {
     # permanentBlock6 / trusted6 / ignore6 -- та сама логіка (і те саме
     # виправлення безумовного return), TABLE явним аргументом.
+    # `ct state established,related` -- уже в gen_static_guard_rules вище,
+    # тут НЕ повторюється (див. коментар там).
     local table="$1" chain="$2" ifm="${3:-}"
     echo "add rule ${table} ${chain} ${ifm}ip6 saddr @permanentBlock6 counter drop"
     echo "add rule ${table} ${chain} ${ifm}ip6 saddr @trusted6 counter return"
